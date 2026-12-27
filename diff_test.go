@@ -118,3 +118,60 @@ func TestDiffTerminatesOnACycle(t *testing.T) {
 	// The assertion is that this returns at all.
 	_ = Diff(a, b)
 }
+
+// bytesField builds a root table whose only field, slot 4, is a byte vector.
+func bytesField(payload []byte) []byte {
+	b := make([]byte, 24, 24+len(payload))
+	binary.LittleEndian.PutUint32(b[0:], 12) // root
+	binary.LittleEndian.PutUint16(b[4:], 6)  // vtable size
+	binary.LittleEndian.PutUint16(b[6:], 8)  // table size
+	binary.LittleEndian.PutUint16(b[8:], 4)  // slot 4 -> table+4
+	binary.LittleEndian.PutUint32(b[12:], 8) // back to the vtable
+	binary.LittleEndian.PutUint32(b[16:], 4) // -> vector
+	binary.LittleEndian.PutUint32(b[20:], uint32(len(payload)))
+	return append(b, payload...)
+}
+
+// The preview in a change is short, and two vectors that only differ past it
+// must still come out as different.
+func TestDiffComparesByteVectorsPastThePreview(t *testing.T) {
+	fill := func(n int, head ...byte) []byte {
+		p := make([]byte, n)
+		for i := range p {
+			p[i] = 0xc8
+		}
+		copy(p, head)
+		return p
+	}
+	// 12346 is the RoaringBitmap cookie.
+	roaring := fill(40, 0x3a, 0x30, 0, 0)
+
+	tests := []struct {
+		name    string
+		payload []byte
+		at      int
+		a, b    string
+	}{
+		{"past the preview", fill(40), 20, "40 bytes, at 20: c8c8c8c8c8c8c8c8...", "40 bytes, at 20: 01c8c8c8c8c8c8c8..."},
+		{"last byte", fill(40), 39, "40 bytes, at 39: c8", "40 bytes, at 39: 01"},
+		{"inside the preview", fill(40), 2, "40 bytes c8c8c8c8c8c8c8c8...", "40 bytes c8c801c8c8c8c8c8..."},
+		{"roaring", roaring, 20, "40 bytes, at 20: c8c8c8c8c8c8c8c8...", "40 bytes, at 20: 01c8c8c8c8c8c8c8..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			edited := append([]byte(nil), tt.payload...)
+			edited[tt.at] = 1
+
+			got := diffOf(t, bytesField(tt.payload), bytesField(edited))
+			if len(got) != 1 {
+				t.Fatalf("Diff = %v, want exactly one change", got)
+			}
+			if got[0].Path != "4" || got[0].A != tt.a || got[0].B != tt.b {
+				t.Errorf("Diff = %+v, want slot 4 %q -> %q", got[0], tt.a, tt.b)
+			}
+			if same := diffOf(t, bytesField(tt.payload), bytesField(tt.payload)); same != nil {
+				t.Errorf("Diff of equal vectors = %v, want nil", same)
+			}
+		})
+	}
+}

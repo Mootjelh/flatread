@@ -1,6 +1,7 @@
 package flatread
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 )
@@ -48,9 +49,11 @@ const (
 // differently, and a change of kind (a string becoming a table) shows up as a
 // change rather than as an error.
 //
-// A nil result means the two tables agree everywhere Diff looked. Depth is
-// capped, so it means "no difference within reach", not "the buffers are
-// identical".
+// A nil result means the two tables agree everywhere Diff looked, not that the
+// buffers are identical. Depth is capped, only the first 3 elements of a table
+// vector are compared, and a vector of anything wider than a byte is compared
+// over as many bytes as it has elements, because the buffer does not record the
+// element size.
 func Diff(a, b Table) []Change {
 	return diffTables("", a, b, 0, map[[2]uint32]bool{})
 }
@@ -117,6 +120,19 @@ func diffTables(prefix string, a, b Table, depth int, seen map[[2]uint32]bool) [
 				out = append(out, diffTables(elem, sa, sb, depth+1, seen)...)
 			}
 
+		case KindBytes, KindRoaring:
+			ra, rb := a.Bytes(slot), b.Bytes(slot)
+			if bytes.Equal(ra, rb) {
+				continue
+			}
+			va, vb := render(a, slot), render(b, slot)
+			if va == vb {
+				// The preview stops before the bytes that differ.
+				at := firstDifference(ra, rb)
+				va, vb = renderFrom(ra, at), renderFrom(rb, at)
+			}
+			out = append(out, Change{Path: path, A: va, B: vb})
+
 		default:
 			if va, vb := render(a, slot), render(b, slot); va != vb {
 				out = append(out, Change{Path: path, A: va, B: vb})
@@ -153,6 +169,31 @@ func unionOfSlots(a, b Table) []uint16 {
 	return out
 }
 
+// bytesPreview is how many bytes of a vector a change shows.
+const bytesPreview = 8
+
+// firstDifference returns the first index at which a and b differ. When one is
+// a prefix of the other that is the length of the shorter.
+func firstDifference(a, b []byte) int {
+	n := min(len(a), len(b))
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
+}
+
+// renderFrom shows a byte vector starting at index at.
+func renderFrom(raw []byte, at int) string {
+	end := min(at+bytesPreview, len(raw))
+	more := ""
+	if end < len(raw) {
+		more = "..."
+	}
+	return fmt.Sprintf("%d bytes, at %d: %x%s", len(raw), at, raw[at:end], more)
+}
+
 // render turns a slot into comparable, printable text.
 func render(t Table, slot uint16) string {
 	if !t.Has(slot) {
@@ -165,9 +206,8 @@ func render(t Table, slot uint16) string {
 		return fmt.Sprintf("roaring %d bytes", len(t.Bytes(slot)))
 	case KindBytes:
 		raw := t.Bytes(slot)
-		const preview = 8
-		if len(raw) > preview {
-			return fmt.Sprintf("%d bytes %x...", len(raw), raw[:preview])
+		if len(raw) > bytesPreview {
+			return fmt.Sprintf("%d bytes %x...", len(raw), raw[:bytesPreview])
 		}
 		return fmt.Sprintf("%d bytes %x", len(raw), raw)
 	case KindVectorOfTables:
