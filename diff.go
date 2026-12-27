@@ -215,6 +215,47 @@ func render(t Table, slot uint16) string {
 	case KindTable:
 		return "table"
 	default:
-		return strconv.FormatUint(uint64(t.Uint32(slot)), 10)
+		return renderInline(t.inline(slot))
 	}
+}
+
+// inline returns the bytes of a field stored in the table itself, up to where
+// the next field starts or the table ends.
+//
+// The buffer does not record how wide a field is, but it cannot be wider than
+// that. What follows a narrower field is padding, which an encoder writes as
+// zeros, so reading it as well does not change the value.
+func (t Table) inline(slot uint16) []byte {
+	from := t.offset(slot)
+	if from == 0 {
+		return nil
+	}
+	vt, ok := t.vtable()
+	if !ok {
+		return nil
+	}
+	to := t.pos + uint32(t.u16(vt+2))
+	for _, s := range t.Slots() {
+		if p := t.offset(s); p > from && p < to {
+			to = p
+		}
+	}
+	if from >= to || int(to) > len(t.buf) {
+		return nil
+	}
+	return t.buf[from:to]
+}
+
+// renderInline shows an inline field as a number, or as bytes when it holds
+// more than fits in 64 bits, which means it is a struct.
+func renderInline(raw []byte) string {
+	raw = bytes.TrimRight(raw, "\x00")
+	if len(raw) > 8 {
+		return fmt.Sprintf("struct %x", raw)
+	}
+	var v uint64
+	for i, c := range raw {
+		v |= uint64(c) << (8 * i)
+	}
+	return strconv.FormatUint(v, 10)
 }

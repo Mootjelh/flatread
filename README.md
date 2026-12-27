@@ -84,6 +84,11 @@ an error. In code it is `flatread.Diff(a, b)`, returning a `[]Change`.
 A slot present on only one side is reported rather than skipped, which is the
 case a walk over one buffer's slots quietly misses.
 
+Agreeing means no difference within reach. Nested tables are followed to a fixed
+depth, only the first 3 elements of a table vector are compared, and a vector of
+anything wider than a byte is compared over as many bytes as it has elements,
+because the buffer does not say how wide an element is.
+
 ## Buffers that are not plain
 
 Two things are worth checking before you conclude a payload is empty.

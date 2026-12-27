@@ -2,6 +2,7 @@ package flatread
 
 import (
 	"encoding/binary"
+	"math"
 	"testing"
 )
 
@@ -171,6 +172,61 @@ func TestDiffComparesByteVectorsPastThePreview(t *testing.T) {
 			}
 			if same := diffOf(t, bytesField(tt.payload), bytesField(tt.payload)); same != nil {
 				t.Errorf("Diff of equal vectors = %v, want nil", same)
+			}
+		})
+	}
+}
+
+// Slot 4 is 8 bytes wide, slots 6 and 8 are single bytes next to each other,
+// and slot 10 is a 12-byte struct.
+func TestDiffReadsInlineFieldsAtTheirOwnWidth(t *testing.T) {
+	const table = 20
+	base := make([]byte, table+28)
+	binary.LittleEndian.PutUint32(base[0:], table)
+	binary.LittleEndian.PutUint16(base[8:], 12)  // vtable size
+	binary.LittleEndian.PutUint16(base[10:], 28) // table size
+	binary.LittleEndian.PutUint16(base[12:], 4)
+	binary.LittleEndian.PutUint16(base[14:], 12)
+	binary.LittleEndian.PutUint16(base[16:], 13)
+	binary.LittleEndian.PutUint16(base[18:], 16)
+	binary.LittleEndian.PutUint32(base[table:], table-8)
+	binary.LittleEndian.PutUint64(base[table+4:], math.Float64bits(1))
+	base[table+12], base[table+13] = 3, 4
+	for i := 0; i < 3; i++ {
+		binary.LittleEndian.PutUint32(base[table+16+4*i:], math.Float32bits(1.5))
+	}
+
+	tests := []struct {
+		name       string
+		edit       func(b []byte)
+		path, a, b string
+	}{
+		{
+			name: "upper half of a double",
+			edit: func(b []byte) { binary.LittleEndian.PutUint64(b[table+4:], math.Float64bits(2)) },
+			path: "4", a: "4607182418800017408", b: "4611686018427387904",
+		},
+		{
+			name: "one of two adjacent bytes",
+			edit: func(b []byte) { b[table+13] = 5 },
+			path: "8", a: "4", b: "5",
+		},
+		{
+			name: "end of a struct",
+			edit: func(b []byte) { binary.LittleEndian.PutUint32(b[table+24:], math.Float32bits(2.5)) },
+			path: "10", a: "struct 0000c03f0000c03f0000c03f", b: "struct 0000c03f0000c03f00002040",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			edited := append([]byte(nil), base...)
+			tt.edit(edited)
+			got := diffOf(t, base, edited)
+			if len(got) != 1 {
+				t.Fatalf("Diff = %v, want exactly one change", got)
+			}
+			if got[0].Path != tt.path || got[0].A != tt.a || got[0].B != tt.b {
+				t.Errorf("Diff = %+v, want slot %s %q -> %q", got[0], tt.path, tt.a, tt.b)
 			}
 		})
 	}
